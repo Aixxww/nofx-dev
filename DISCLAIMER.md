@@ -172,11 +172,9 @@ This disclaimer may be updated at any time without notice. Continued use of the 
 
 If any provision of this disclaimer is found to be unenforceable or invalid, that provision will be limited or eliminated to the minimum extent necessary so that this disclaimer will otherwise remain in full force and effect.
 
-### 14. Contact for Legal Matters
+### 14. 没有对应中文章节，此处为占位
 
-For legal inquiries, contact:
-- **Email**: tinklefund@gmail.com
-- **Twitter**: [@Web3Tinkle](https://x.com/Web3Tinkle)
+法律问题请参阅 [Security Policy](SECURITY.md) 或 [Contributing Guide](CONTRIBUTING.md)。
 
 ---
 
@@ -383,10 +381,8 @@ NOFX集成了第三方服务（交易所、AI API）：
 ## 📞 Questions?
 
 If you have questions about this disclaimer:
-- Read the [Security Policy](.github/SECURITY.md)
+- Read the [Security Policy](SECURITY.md)
 - Read the [Contributing Guidelines](CONTRIBUTING.md)
-- Join our [Telegram Community](https://t.me/nofx_dev_community)
-- Contact via [Twitter](https://x.com/nofx_official)
 
 ---
 

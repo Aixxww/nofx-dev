@@ -10,21 +10,18 @@
 package smartscorer
 
 import (
-	"encoding/json"
 	"fmt"
+	"log"
 	"math"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	bn "nofx/provider/binance"
 )
 
 const (
-	binanceFAPI = "https://fapi.binance.com"
-	binanceAPI  = "https://api.binance.com"
-	httpTimeout = 15 * time.Second
-
 	// Filter thresholds (same as anomaly scanner)
 	minQuoteVolume = 500_000.0     // Minimum 24h quote volume in USDT
 	maxQuoteVolume = 500_000_000.0 // Maximum (avoid whale caps)
@@ -36,13 +33,6 @@ const (
 	wOI       = 0.30
 	wFunding  = 0.15
 )
-
-// excludeSymbolsUSDT are non-trading coins
-var excludeSymbolsUSDT = map[string]bool{
-	"BNBUSDT":   true,
-	"FDUSDUSDT": true,
-	"BTCSTUSDT": true,
-}
 
 // ScoredCoin holds all scoring data and raw market metrics for a coin.
 type ScoredCoin struct {
@@ -59,26 +49,49 @@ type ScoredCoin struct {
 	FundingRate   float64 // current funding rate (fractional)
 }
 
+const defaultCacheTTL = 5 * time.Minute
+
 // SmartScorer is the local multi-factor coin scorer.
 type SmartScorer struct {
-	httpClient *http.Client
-	excluded   map[string]bool
+	binanceClient *bn.Client
+	excluded      map[string]bool
+
+	// TTL cache to avoid re-scanning Binance every call
+	cache     []ScoredCoin
+	cacheTime time.Time
+	cacheTTL  time.Duration
 }
 
-// New creates a SmartScorer with default config.
+// New creates a SmartScorer backed by the shared Binance client.
 func New() *SmartScorer {
 	return &SmartScorer{
-		httpClient: &http.Client{Timeout: httpTimeout},
-		excluded:   excludeSymbolsUSDT,
+		binanceClient: bn.DefaultClient(),
+		excluded:      bn.DefaultExcluded(),
+		cacheTTL:      defaultCacheTTL,
 	}
 }
 
 // GetTopCoins returns top N coins ranked by composite multi-factor score.
 // Uses Binance public APIs only — no API key required.
+// Results are cached for cacheTTL (default 5min) to avoid hammering Binance.
 func (s *SmartScorer) GetTopCoins(limit int) ([]ScoredCoin, error) {
 	if limit <= 0 {
 		limit = 10
 	}
+
+	// ── TTL cache check ──────────────────────────────────────────────────
+	if len(s.cache) > 0 && time.Since(s.cacheTime) < s.cacheTTL {
+		result := s.cache
+		if len(result) > limit {
+			result = result[:limit]
+		}
+		log.Printf("✅ [SmartScorer] Serving %d coins from cache (%s ago, limit=%d)",
+			len(result), time.Since(s.cacheTime).Round(time.Second), limit)
+		return result, nil
+	}
+
+	// ── Live scan ────────────────────────────────────────────────────────
+	log.Printf("🔍 [SmartScorer] Running live scan (limit=%d)...", limit)
 
 	// Step 1: Fetch all Binance Futures 24hr tickers
 	candidates, err := s.fetchAndFilter()
@@ -105,6 +118,13 @@ func (s *SmartScorer) GetTopCoins(limit int) ([]ScoredCoin, error) {
 		return candidates[i].Score > candidates[j].Score
 	})
 
+	// Store full scored list in cache (before trimming to limit)
+	s.cache = make([]ScoredCoin, len(candidates))
+	copy(s.cache, candidates)
+	s.cacheTime = time.Now()
+
+	log.Printf("✅ [SmartScorer] Scan complete: %d scored coins, returning top %d", len(candidates), limit)
+
 	// Return top N
 	if len(candidates) > limit {
 		candidates = candidates[:limit]
@@ -112,34 +132,24 @@ func (s *SmartScorer) GetTopCoins(limit int) ([]ScoredCoin, error) {
 	return candidates, nil
 }
 
-// ── Binance Ticker Types ────────────────────────────────────────────────
-
-type binanceTicker struct {
-	Symbol          string `json:"symbol"`
-	LastPrice       string `json:"lastPrice"`
-	HighPrice       string `json:"highPrice"`
-	LowPrice        string `json:"lowPrice"`
-	QuoteVolume     string `json:"quoteVolume"`
-	PriceChangePct  string `json:"priceChangePercent"`
-}
-
-// ── Step 1: Fetch & Filter ───────────────────────────────────────────────
+// ── Step 1: Fetch & Filter (via shared Binance client) ─────────────────────
 
 func (s *SmartScorer) fetchAndFilter() ([]ScoredCoin, error) {
-	var tickers []binanceTicker
-	url := binanceFAPI + "/fapi/v1/ticker/24hr"
-	if err := s.getJSON(url, &tickers); err != nil {
+	futures, spot, err := s.binanceClient.FetchAllTickers()
+	if err != nil {
 		return nil, err
 	}
 
-	// Also fetch spot for volume ratio (optional enrichment)
-	spotMap, _ := s.fetchSpotMap()
+	// Build spot volume map for potential ratio scoring.
+	spotMap := make(map[string]float64, len(spot))
+	for _, t := range spot {
+		spotMap[strings.ToUpper(t.Symbol)] = parseFloat(t.QuoteVolume)
+	}
 
 	var out []ScoredCoin
-	for _, t := range tickers {
+	for _, t := range futures {
 		sym := strings.ToUpper(t.Symbol)
 
-		// Skip non-perpetual (contains underscore: e.g. BTCUSDT_240329)
 		if strings.Contains(sym, "_") {
 			continue
 		}
@@ -164,11 +174,8 @@ func (s *SmartScorer) fetchAndFilter() ([]ScoredCoin, error) {
 			continue
 		}
 
-		changePct := parseFloat(t.PriceChangePct)
+		changePct := parseFloat(t.PriceChange)
 		last := parseFloat(t.LastPrice)
-
-		// Penalize extremely volatile coins (set momentum to 0)
-		// But still include them in candidates for volume/OI scoring
 
 		c := ScoredCoin{
 			Symbol:    sym,
@@ -176,7 +183,6 @@ func (s *SmartScorer) fetchAndFilter() ([]ScoredCoin, error) {
 			Change24h: changePct,
 			Volume24h: quoteVol,
 		}
-
 		_ = spotMap // reserved for futures/spot ratio scoring
 
 		out = append(out, c)
@@ -190,27 +196,18 @@ func (s *SmartScorer) fetchAndFilter() ([]ScoredCoin, error) {
 	return out, nil
 }
 
-func (s *SmartScorer) fetchSpotMap() (map[string]float64, error) {
-	type spotTicker struct {
-		Symbol      string `json:"symbol"`
-		QuoteVolume string `json:"quoteVolume"`
-	}
-	var tickers []spotTicker
-	if err := s.getJSON(binanceAPI+"/api/v3/ticker/24hr", &tickers); err != nil {
-		return nil, err
-	}
-	m := make(map[string]float64, len(tickers))
-	for _, t := range tickers {
-		m[strings.ToUpper(t.Symbol)] = parseFloat(t.QuoteVolume)
-	}
-	return m, nil
-}
-
-// ── Step 2: Deep Analysis (OI + Funding) ─────────────────────────────────
+// ── Step 2: Deep Analysis (OI + Funding via shared Binance client) ────────
 
 func (s *SmartScorer) deepAnalyze(candidates []ScoredCoin) {
+	// Bulk-fetch funding rates once (ONE API call for ALL symbols)
+	allFunding, err := s.binanceClient.FetchAllFundingRates()
+	if err != nil {
+		log.Printf("⚠️ [SmartScorer] Bulk funding fetch failed: %v (will use zero)", err)
+		allFunding = make(map[string]float64)
+	}
+
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8) // max 8 parallel requests
+	sem := make(chan struct{}, 8)
 
 	for i := range candidates {
 		wg.Add(1)
@@ -221,51 +218,15 @@ func (s *SmartScorer) deepAnalyze(candidates []ScoredCoin) {
 
 			sym := candidates[idx].Symbol
 
-			// OI 24h change
-			oiRate, _ := s.fetchOIChange(sym)
+			// OI 24h change (returns %) — still per-symbol (Binance limitation)
+			oiRate, _ := s.binanceClient.FetchOIChange(sym)
 			candidates[idx].OIChangeRate = oiRate
 
-			// Funding rate
-			fr, _ := s.fetchFundingRate(sym)
-			candidates[idx].FundingRate = fr
+			// Funding rate from bulk map — no more per-symbol API call!
+			candidates[idx].FundingRate = allFunding[sym]
 		}(i)
 	}
 	wg.Wait()
-}
-
-// fetchOIChange returns 24h OI change rate (%) using /futures/data/openInterestHist
-func (s *SmartScorer) fetchOIChange(symbol string) (float64, error) {
-	url := fmt.Sprintf("%s/futures/data/openInterestHist?symbol=%s&period=1h&limit=24",
-		binanceFAPI, symbol)
-
-	type oiEntry struct {
-		SumOpenInterestValue string `json:"sumOpenInterestValue"`
-	}
-	var data []oiEntry
-	if err := s.getJSON(url, &data); err != nil || len(data) < 2 {
-		return 0, err
-	}
-
-	first := parseFloat(data[0].SumOpenInterestValue)
-	last := parseFloat(data[len(data)-1].SumOpenInterestValue)
-	if first <= 0 {
-		return 0, nil
-	}
-	return (last - first) / first * 100, nil // %
-}
-
-// fetchFundingRate returns the current funding rate (fractional)
-func (s *SmartScorer) fetchFundingRate(symbol string) (float64, error) {
-	url := fmt.Sprintf("%s/fapi/v1/premiumIndex?symbol=%s", binanceFAPI, symbol)
-
-	type premium struct {
-		LastFundingRate string `json:"lastFundingRate"`
-	}
-	var data premium
-	if err := s.getJSON(url, &data); err != nil {
-		return 0, err
-	}
-	return parseFloat(data.LastFundingRate), nil
 }
 
 // ── Step 3: Normalize & Score ────────────────────────────────────────────
@@ -385,19 +346,6 @@ func minMaxFunding(coins []ScoredCoin) (float64, float64) {
 		}
 	}
 	return min, max
-}
-
-func (s *SmartScorer) getJSON(url string, out interface{}) error {
-	resp, err := s.httpClient.Get(url)
-	if err != nil {
-		return fmt.Errorf("GET %s: %w", url, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: status %d", url, resp.StatusCode)
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 func parseFloat(s string) float64 {

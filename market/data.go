@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"nofx/logger"
+	"nofx/provider/okx"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +54,11 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 		// Use CoinAnk for regular crypto assets with exchange-specific data
 		klines3m, err = getKlinesFromCoinAnk(symbol, "3m", exchange, 100)
 		if err != nil {
-			return nil, fmt.Errorf("Failed to get 3-minute K-line from CoinAnk (%s): %v", exchange, err)
+			logger.Warnf("⚠️ CoinAnk 3m failed for %s: %v — falling back to OKX", symbol, err)
+			klines3m, err = getKlinesFromOKX(symbol, "3m", 100)
+			if err != nil {
+				return nil, fmt.Errorf("Failed to get 3-minute K-line — CoinAnk: %s | OKX: %v", exchange, err)
+			}
 		}
 	}
 
@@ -72,7 +77,11 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 	} else {
 		klines4h, err = getKlinesFromCoinAnk(symbol, "4h", exchange, 100)
 		if err != nil {
-			return nil, fmt.Errorf("Failed to get 4-hour K-line from CoinAnk (%s): %v", exchange, err)
+			logger.Warnf("⚠️ CoinAnk 4h failed for %s: %v — falling back to OKX", symbol, err)
+			klines4h, err = getKlinesFromOKX(symbol, "4h", 100)
+			if err != nil {
+				return nil, fmt.Errorf("Failed to get 4-hour K-line — CoinAnk: %s | OKX: %v", exchange, err)
+			}
 		}
 	}
 
@@ -255,38 +264,41 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 	}, nil
 }
 
-// getOpenInterestData retrieves OI data
+// getOpenInterestData retrieves OI data — Binance primary, OKX fallback.
 func getOpenInterestData(symbol string) (*OIData, error) {
 	url := fmt.Sprintf("https://fapi.binance.com/fapi/v1/openInterest?symbol=%s", symbol)
 
 	apiClient := NewAPIClient()
 	resp, err := apiClient.client.Get(url)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err == nil {
+			var result struct {
+				OpenInterest string `json:"openInterest"`
+				Symbol       string `json:"symbol"`
+				Time         int64  `json:"time"`
+			}
+			if err := json.Unmarshal(body, &result); err == nil {
+				oi, _ := strconv.ParseFloat(result.OpenInterest, 64)
+				return &OIData{
+					Latest:  oi,
+					Average: oi * 0.999,
+				}, nil
+			}
+		}
 	}
-	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	// OKX fallback
+	logger.Infof("📊 OI fallback → OKX for %s", symbol)
+	oiUSD, err2 := okx.NewClient().GetOpenInterestBySymbol(symbol)
+	if err2 == nil {
+		return &OIData{
+			Latest:  oiUSD,
+			Average: oiUSD * 0.999,
+		}, nil
 	}
-
-	var result struct {
-		OpenInterest string `json:"openInterest"`
-		Symbol       string `json:"symbol"`
-		Time         int64  `json:"time"`
-	}
-
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, err
-	}
-
-	oi, _ := strconv.ParseFloat(result.OpenInterest, 64)
-
-	return &OIData{
-		Latest:  oi,
-		Average: oi * 0.999, // Approximate average
-	}, nil
+	return nil, fmt.Errorf("OI unavailable — Binance: %v | OKX: %v", err, err2)
 }
 
 // getFundingRate retrieves funding rate (optimized: uses 1-hour cache)

@@ -2,7 +2,6 @@ package trader
 
 import (
 	"fmt"
-	"net/http"
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/mcp"
@@ -242,15 +241,14 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	logger.Infof("🤖 [%s] Using %s AI", config.Name, aiModel)
 
 	// For custom/unregistered AI providers the SSRF-safe HTTP client in
-	// DefaultConfig may block legitimate external domains. Replace with a
-	// plain client so user-configured URLs (e.g. Xiaomi mimo) work.
+	// DefaultConfig may block legitimate external domains. Call the
+	// DisableSSRFForCustomURL helper on the base client so user-configured
+	// URLs (e.g. Xiaomi mimo, DeepSeek custom endpoint) work correctly.
 	if customURL != "" {
 		if baseClient, ok := mcpClient.(interface {
 			BaseClient() *mcp.Client
 		}); ok {
-			baseClient.BaseClient().HTTPClient = &http.Client{
-				Timeout: baseClient.BaseClient().HTTPClient.Timeout,
-			}
+			baseClient.BaseClient().DisableSSRFForCustomURL(customURL)
 		}
 	}
 

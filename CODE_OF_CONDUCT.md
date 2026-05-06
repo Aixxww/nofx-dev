@@ -69,7 +69,7 @@ reported to the community leaders responsible for enforcement at:
 
 
 You can also report via:
-- **Twitter:** DM to [@nofx_official](https://x.com/nofx_official)
+- **GitHub Issues:** [Report an issue](https://github.com/Aixxww/nofx-dev/issues)
 
 All complaints will be reviewed and investigated promptly and fairly.
 

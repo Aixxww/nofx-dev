@@ -11,6 +11,7 @@ import (
 	"nofx/market"
 	"nofx/provider"
 	"nofx/provider/hyperliquid"
+	"nofx/provider/okx"
 	"nofx/provider/nofxos"
 	"nofx/provider/smartscorer"
 	"nofx/security"
@@ -195,6 +196,7 @@ type StrategyEngine struct {
 	anomalyCacheTime time.Time               // last successful scan timestamp
 	anomalyCacheTTL  time.Duration           // cache TTL (default 5 min)
 	anomalyCache     []*store.AnomalySignal  // cached scan results (already persisted to DB)
+	lastAnomalyCleanup time.Time             // last time old signals were deleted (TTL cleanup)
 }
 
 // SetSocialStore injects the SocialStore for square_heat coin sourcing.
@@ -449,7 +451,15 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 		}
 		coins, err := e.getSquareHeatCoins(coinSource.SquareHeatLimit)
 		if err != nil {
-			return nil, err
+			logger.Warnf("⚠️  Square Heat failed (%v), falling back to static coins", err)
+			for _, symbol := range coinSource.StaticCoins {
+				symbol = market.Normalize(symbol)
+				candidates = append(candidates, CandidateCoin{
+					Symbol:  symbol,
+					Sources: []string{"static"},
+				})
+			}
+			return e.filterExcludedCoins(candidates), nil
 		}
 		return e.filterExcludedCoins(coins), nil
 
@@ -496,6 +506,36 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 			return e.filterExcludedCoins(candidates), nil
 		}
 		return e.filterExcludedCoins(coins), nil
+
+	case "okx_volume":
+		// OKX top volume symbols: free API, no key needed
+		okxLimit := coinSource.OKXVolumeLimit
+		if okxLimit <= 0 {
+			okxLimit = 10
+		}
+		okxClient := okx.NewClient()
+		symbols, err := okxClient.GetTopVolumeSymbols(okxLimit)
+		if err != nil {
+			logger.Warnf("⚠️  OKX volume failed (%v), falling back to static coins", err)
+			for _, symbol := range coinSource.StaticCoins {
+				symbol = market.Normalize(symbol)
+				candidates = append(candidates, CandidateCoin{
+					Symbol:  symbol,
+					Sources: []string{"static"},
+				})
+			}
+			return e.filterExcludedCoins(candidates), nil
+		}
+		for _, instID := range symbols {
+			sym := okx.FromInstID(instID)
+			sym = market.Normalize(sym)
+			candidates = append(candidates, CandidateCoin{
+				Symbol:  sym,
+				Sources: []string{"okx_volume"},
+			})
+		}
+		logger.Infof("✅ Loaded %d OKX volume symbols", len(candidates))
+		return e.filterExcludedCoins(candidates), nil
 
 	case "mixed":
 		if coinSource.UseAI500 {
@@ -560,6 +600,24 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 			} else {
 				for _, coin := range sqCoins {
 					symbolSources[coin.Symbol] = append(symbolSources[coin.Symbol], "square_heat")
+				}
+			}
+		}
+
+		if coinSource.UseOKXVolume {
+			okxLimit := coinSource.OKXVolumeLimit
+			if okxLimit <= 0 {
+				okxLimit = 10
+			}
+			okxClient := okx.NewClient()
+			symbols, err := okxClient.GetTopVolumeSymbols(okxLimit)
+			if err != nil {
+				logger.Infof("⚠️  Failed to get OKX volume: %v", err)
+			} else {
+				for _, instID := range symbols {
+					sym := okx.FromInstID(instID)
+					sym = market.Normalize(sym)
+					symbolSources[sym] = append(symbolSources[sym], "okx_volume")
 				}
 			}
 		}
@@ -844,7 +902,7 @@ func (e *StrategyEngine) getAnomalyCoins(limit int) ([]CandidateCoin, error) {
 			OIScore:          sig.OIScore,
 			FundingRateScore: sig.FundingScore,
 			WickScore:        sig.WickScore,
-			VolRatio:         sig.Volume24h,  // raw vol stored for reference
+			VolRatio:         sig.RawVolRatio,  // actual futures/spot volume ratio (e.g. 7.5x)
 			OIChangeRate:     sig.OIChangeRate,
 			FundingRate:      sig.FundingRate,
 			WickDetected:     sig.WickDetected,

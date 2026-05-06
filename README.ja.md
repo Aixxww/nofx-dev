@@ -7,7 +7,7 @@
 
 **言語:** [English](README.md) | [中文](README.zh-CN.md) | [Українська](README.uk.md) | [Русский](README.ru.md) | [日本語](README.ja.md)
 
-**公式Twitter:** [@nofx_official](https://x.com/nofx_official)
+**公式Twitter:** [@[removed]](https://x.com/nofx_official)
 
 ---
 
@@ -23,7 +23,7 @@
 
 ### 👥 コアチーム
 
-- **Tinkle** - [@Web3Tinkle](https://x.com/Web3Tinkle)
+- **Tinkle** - [@[removed]](https://x.com/Web3Tinkle)
 - **Zack** - [@0x_ZackH](https://x.com/0x_ZackH)
 
 ### 💼 シードラウンド募集中
@@ -32,7 +32,7 @@
 
 **投資に関するお問い合わせ**は、TwitterでTinkleまたはZackにDMをお送りください。
 
-**パートナーシップおよび協業**については、公式Twitter [@nofx_official](https://x.com/nofx_official)にDMをお送りください。
+**パートナーシップおよび協業**については、公式Twitter [@[removed]](https://x.com/nofx_official)にDMをお送りください。
 
 ---
 
@@ -389,7 +389,7 @@ sudo apt-get install libta-lib0-dev
 ### 2. プロジェクトをクローン
 
 ```bash
-git clone https://github.com/NoFxAiOS/nofx.git
+git clone https://github.com/Aixxww/nofx-dev.git
 cd nofx
 ```
 
@@ -1351,7 +1351,7 @@ IssueとPull Requestを歓迎します！
 
 
 ### 🐛 技術サポート
-- **GitHub Issues**: [Issueを提出](https://github.com/NoFxAiOS/nofx/issues)
+- **GitHub Issues**: [Issueを提出](https://github.com/Aixxww/nofx-dev/issues)
 - **開発者コミュニティ**: [Telegramグループ](https://t.me/nofx_dev_community)
 
 ---
@@ -1374,4 +1374,4 @@ IssueとPull Requestを歓迎します！
 
 ## ⭐ Star履歴
 
-[![Star履歴チャート](https://api.star-history.com/svg?repos=NoFxAiOS/nofx&type=Date)](https://star-history.com/#NoFxAiOS/nofx&Date)
+[![Star履歴チャート](

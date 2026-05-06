@@ -538,12 +538,34 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 		engine.SetAnomalyStore(as)
 	}
 
-	// Get candidate coins
-	candidates, err := engine.GetCandidateCoins()
-	if err != nil {
-		logger.Errorf("[API Error] Failed to get candidate coins: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":       "Failed to get candidate coins",
+	// Get candidate coins — with 60s timeout to prevent infinite hangs
+	// when 4D/Smart scanner blocks on Binance API calls
+	type candidateResult struct {
+		coins []kernel.CandidateCoin
+		err   error
+	}
+	candidateCh := make(chan candidateResult, 1)
+	go func() {
+		coins, err := engine.GetCandidateCoins()
+		candidateCh <- candidateResult{coins, err}
+	}()
+
+	var candidates []kernel.CandidateCoin
+	select {
+	case res := <-candidateCh:
+		if res.err != nil {
+			logger.Errorf("[API Error] Failed to get candidate coins: %v", res.err)
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error":       "Failed to get candidate coins",
+				"ai_response": "",
+			})
+			return
+		}
+		candidates = res.coins
+	case <-time.After(60 * time.Second):
+		logger.Errorf("[API Timeout] GetCandidateCoins timed out after 60s")
+		c.JSON(http.StatusGatewayTimeout, gin.H{
+			"error":       "Market data scan timed out (60s). The 4D/Smart scanner may be slow — please try again.",
 			"ai_response": "",
 		})
 		return
@@ -584,9 +606,19 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 
 	fmt.Printf("📊 Using timeframes: %v, primary: %s, kline count: %d\n", timeframes, primaryTimeframe, klineCount)
 
-	// Get real market data (using multiple timeframes)
+	// Check if client disconnected (frontend closed the request)
+	if c.Request.Context().Err() != nil {
+		logger.Warnf("[API] Client disconnected during data fetch")
+		return
+	}
+
+	// Get real market data (using multiple timeframes) — with context check per coin
 	marketDataMap := make(map[string]*market.Data)
 	for _, coin := range candidates {
+		if c.Request.Context().Err() != nil {
+			logger.Warnf("[API] Client disconnected, aborting kline fetch for remaining coins")
+			return
+		}
 		data, err := market.GetWithTimeframes(coin.Symbol, timeframes, primaryTimeframe, klineCount)
 		if err != nil {
 			// If getting data for a coin fails, log but continue
@@ -643,9 +675,33 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 	// Build User Prompt (using real market data)
 	userPrompt := engine.BuildUserPrompt(testContext)
 
-	// If requesting real AI call
+	// If requesting real AI call — with overall 150s timeout
 	if req.RunRealAI && req.AIModelID != "" {
-		aiResponse, aiErr := s.runRealAITest(userID, req.AIModelID, systemPrompt, userPrompt)
+		if c.Request.Context().Err() != nil {
+			c.JSON(http.StatusRequestTimeout, gin.H{
+				"error": "Client disconnected before AI call",
+			})
+			return
+		}
+
+		type aiResult struct {
+			response string
+			err      error
+		}
+		aiCh := make(chan aiResult, 1)
+		go func() {
+			resp, err := s.runRealAITest(userID, req.AIModelID, systemPrompt, userPrompt)
+			aiCh <- aiResult{resp, err}
+		}()
+
+		var aiErr error
+		var aiResponse string
+		select {
+		case res := <-aiCh:
+			aiResponse, aiErr = res.response, res.err
+		case <-time.After(150 * time.Second):
+			aiErr = fmt.Errorf("AI call timed out after 150s — model may be slow or unavailable")
+		}
 		if aiErr != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"system_prompt":   systemPrompt,

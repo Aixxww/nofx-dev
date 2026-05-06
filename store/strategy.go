@@ -105,6 +105,8 @@ type StrategyConfig struct {
 	Indicators IndicatorConfig `json:"indicators"`
 	// custom prompt (appended at the end)
 	CustomPrompt string `json:"custom_prompt,omitempty"`
+	// prompt suffix for model-specific output format hint (e.g. JSON reminder for mimo/DeepSeek)
+	PromptSuffix string `json:"prompt_suffix,omitempty"`
 	// risk control configuration
 	RiskControl RiskControlConfig `json:"risk_control"`
 	// editable sections of System Prompt
@@ -198,6 +200,10 @@ type CoinSourceConfig struct {
 	UseSmart bool `json:"use_smart,omitempty"`
 	// Smart Scorer maximum count (default 10)
 	SmartLimit int `json:"smart_limit,omitempty"`
+	// whether to use OKX top volume symbols as coin source
+	UseOKXVolume bool `json:"use_okx_volume,omitempty"`
+	// OKX top volume maximum count (default 10)
+	OKXVolumeLimit int `json:"okx_volume_limit,omitempty"`
 }
 
 // IndicatorConfig indicator configuration
@@ -702,6 +708,7 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 	baseChars += len(c.PromptSections.EntryStandards)
 	baseChars += len(c.PromptSections.DecisionProcess)
 	baseChars += len(c.CustomPrompt)
+	baseChars += len(c.PromptSuffix)
 
 	if c.Language == "zh" {
 		breakdown.SystemPrompt = baseChars / 2 // CJK: ~2 chars per token

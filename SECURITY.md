@@ -49,10 +49,7 @@ Public disclosure before a fix is available puts all users at risk.
 
 **Step 1: Report Privately**
 
-Contact core team directly:
-- **Tinkle:** [@Web3Tinkle on Twitter](https://x.com/Web3Tinkle) (DM)
-
-**Alternative:** Encrypted communication via [Keybase](https://keybase.io/) (if available)
+Contact via [GitHub Issues](https://github.com/Aixxww/nofx-dev/issues) with the `security` label.
 
 **Step 2: Include These Details**
 
@@ -110,32 +107,6 @@ We will:
 
 ---
 
-## 💰 Security Bounty Program (Optional)
-
-We offer rewards for valid security vulnerabilities:
-
-| Severity | Criteria | Reward |
-|----------|----------|--------|
-| **🔴 Critical** | Fund theft, API key extraction, RCE | **$500-1000 USD** |
-| **🟠 High** | Authentication bypass, unauthorized trading | **$200-500 USD** |
-| **🟡 Medium** | Information disclosure, XSS, CSRF | **$100-200 USD** |
-| **🟢 Low** | Security improvements, minor issues | **$50-100 USD or Recognition** |
-
-**Note:** Bounty amounts are at maintainers' discretion based on:
-- Severity and impact
-- Quality of report
-- Ease of exploitation
-- Number of affected users
-
-**Out of Scope (No Bounty):**
-- Issues in third-party libraries (report to them directly)
-- Social engineering attacks
-- DoS/DDoS attacks
-- Issues requiring physical access
-- Previously known/reported vulnerabilities
-
----
-
 ## 🔐 Security Best Practices (For Users)
 
 To keep your NOFX deployment secure:
@@ -188,7 +159,7 @@ git pull origin main
 go build -o nofx
 
 # Subscribe to security advisories
-# Watch GitHub releases: https://github.com/NoFxAiOS/nofx/releases
+# Watch GitHub releases: https://github.com/Aixxww/nofx-dev/releases
 ```
 
 ---
@@ -232,11 +203,10 @@ We thank the following security researchers for responsibly disclosing vulnerabi
 ## 📞 Contact
 
 **For security issues ONLY:**
-- 🐦 **Twitter DM:** [@Web3Tinkle](https://x.com/Web3Tinkle)
+- Open a private [GitHub Issue](https://github.com/Aixxww/nofx-dev/issues) with the `security` label.
 
 **For general questions:**
 - See [CONTRIBUTING.md](CONTRIBUTING.md)
-- Join [Telegram Community](https://t.me/nofx_dev_community)
 
 ---
 
@@ -290,9 +260,7 @@ NOFX 是一个处理真实资金和 API 凭证的 AI 交易系统。我们非常
 **步骤 1：私下报告**
 
 直接联系核心团队：
-- **Tinkle:** [@Web3Tinkle on Twitter](https://x.com/Web3Tinkle)（私信）
-
-**替代方案：** 通过 [Keybase](https://keybase.io/) 加密通信（如果可用）
+通过 [GitHub Issues](https://github.com/Aixxww/nofx-dev/issues) 私下报告
 
 **步骤 2：包含这些详细信息**
 
@@ -428,7 +396,7 @@ git pull origin main
 go build -o nofx
 
 # 订阅安全公告
-# 关注 GitHub 发布：https://github.com/NoFxAiOS/nofx/releases
+# 关注 GitHub 发布：https://github.com/Aixxww/nofx-dev/releases
 ```
 
 ---
@@ -459,10 +427,10 @@ go build -o nofx
 ## 📞 联系方式
 
 **仅限安全问题：**
-- 🐦 **Twitter 私信：** [@Web3Tinkle](https://x.com/Web3Tinkle)
+- 通过 [GitHub Issues](https://github.com/Aixxww/nofx-dev/issues) 私下报告
 
 **一般问题：**
-- 加入 [Telegram 社区](https://t.me/nofx_dev_community)
+- 参见 [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ---
 

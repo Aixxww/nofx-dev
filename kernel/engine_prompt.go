@@ -2,8 +2,10 @@ package kernel
 
 import (
 	"fmt"
+	"nofx/logger"
 	"nofx/market"
 	"nofx/provider/nofxos"
+	"nofx/provider/okx"
 	"nofx/store"
 	"strings"
 	"time"
@@ -170,6 +172,13 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		sb.WriteString(e.config.CustomPrompt)
 		sb.WriteString("\n\n")
 		sb.WriteString("Note: The above personalized strategy is a supplement to the basic rules and cannot violate the basic risk control principles.\n")
+	}
+
+	// 9. Model-specific prompt suffix (for models that tend to output free-form text)
+	if e.config.PromptSuffix != "" {
+		sb.WriteString("\n# ⚠️ CRITICAL OUTPUT REQUIREMENT\n\n")
+		sb.WriteString(e.config.PromptSuffix)
+		sb.WriteString("\n")
 	}
 
 	return sb.String()
@@ -420,6 +429,29 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 	// Price Ranking data (market-wide gainers/losers)
 	if ctx.PriceRankingData != nil {
 		sb.WriteString(nofxos.FormatPriceRankingForAI(ctx.PriceRankingData, nofxosLang))
+	}
+
+	// OKX free-market supplementary data (gainers, losers, BTC long/short ratio)
+	okxLang := "en"
+	if e.GetLanguage() == LangChinese {
+		okxLang = "zh"
+	}
+	okxClient := okx.NewClient()
+	if gainers, err := okxClient.GetGainers(10); err == nil && len(gainers) > 0 {
+		sb.WriteString(okx.FormatGainersForAI(gainers, okxLang))
+	} else if err != nil {
+		logger.Warnf("⚠️ OKX gainers fetch failed: %v", err)
+	}
+	if losers, err := okxClient.GetLosers(10); err == nil && len(losers) > 0 {
+		sb.WriteString(okx.FormatLosersForAI(losers, okxLang))
+	} else if err != nil {
+		logger.Warnf("⚠️ OKX losers fetch failed: %v", err)
+	}
+	// BTC long/short ratio (market sentiment indicator)
+	if lsRatio, err := okxClient.GetLongShortRatio("BTC-USDT-SWAP", "1H", 24); err == nil && len(lsRatio) > 0 {
+		sb.WriteString(okx.FormatLongShortRatioForAI(lsRatio, "BTC", okxLang))
+	} else if err != nil {
+		logger.Warnf("⚠️ OKX long/short ratio fetch failed: %v", err)
 	}
 
 	sb.WriteString("---\n\n")

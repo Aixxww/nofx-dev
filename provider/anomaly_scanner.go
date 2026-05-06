@@ -3,10 +3,8 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"math"
-	"net/http"
 	"os"
 	"regexp"
 	"sort"
@@ -14,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	bn "nofx/provider/binance"
 )
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -26,6 +26,7 @@ type AnomalySignal struct {
 	AnomalyScore  float64   `json:"anomaly_score"`
 	Phase         string    `json:"phase"`
 	VolRatioScore float64   `json:"vol_ratio_score"`
+	RawVolRatio   float64   `json:"raw_vol_ratio"`  // actual futures/spot volume ratio (preserved before scoring)
 	OIScore       float64   `json:"oi_score"`
 	FundingScore  float64   `json:"funding_rate_score"`
 	WickScore     float64   `json:"wick_score"`
@@ -62,8 +63,7 @@ type candidate struct {
 
 // AnomalyScanner performs a 4‑dimensional anomaly scan on Binance futures.
 type AnomalyScanner struct {
-	httpClient *http.Client
-	excluded   map[string]bool
+	binanceClient *bn.Client
 
 	// Configurable thresholds (read from env vars with sensible defaults).
 	volRatioThreshold    float64 // min vol ratio to qualify (default 5.0)
@@ -80,11 +80,10 @@ type AnomalyScanner struct {
 // NewAnomalyScanner constructs a scanner with thresholds read from env vars.
 // Env vars: ANOMALY_VOL_RATIO, ANOMALY_OI_SURGE, ANOMALY_FUNDING_RATE,
 // ANOMALY_MAX_AMP, ANOMALY_MIN_FVOL, ANOMALY_MAX_FVOL, ANOMALY_TOP_N,
-// ANOMALY_WICK_BODY, ANOMALY_ALERT_SCORE.
+// ANOMALY_WICK_BODY, ANOMALY_ALERT_SCORE, BINANCE_RATE_LIMIT_MS.
 func NewAnomalyScanner() *AnomalyScanner {
 	return &AnomalyScanner{
-		httpClient:           &http.Client{Timeout: 15 * time.Second},
-		excluded:             defaultExcluded(),
+		binanceClient:        bn.DefaultClient(),
 		volRatioThreshold:    envFloat("ANOMALY_VOL_RATIO", 5.0),
 		oiSurgeThreshold:     envFloat("ANOMALY_OI_SURGE", 20.0),
 		fundingRateThreshold: envFloat("ANOMALY_FUNDING_RATE", -0.05),
@@ -94,15 +93,6 @@ func NewAnomalyScanner() *AnomalyScanner {
 		topN:                 envInt("ANOMALY_TOP_N", 10),
 		wickBodyRatio:        envFloat("ANOMALY_WICK_BODY", 2.5),
 		alertScoreThreshold:  envInt("ANOMALY_ALERT_SCORE", 75),
-	}
-}
-
-// defaultExcluded returns symbols that should always be skipped.
-func defaultExcluded() map[string]bool {
-	return map[string]bool{
-		"BNBUSDT":  true,
-		"FDUSDUSDT": true,
-		"BTCSTUSDT": true,
 	}
 }
 
@@ -163,41 +153,8 @@ func (s *AnomalyScanner) Scan(limit int) ([]AnomalySignal, error) {
 // Step 1 — Fetch Tickers
 // ──────────────────────────────────────────────────────────────────────────────
 
-type ticker24h struct {
-	Symbol        string `json:"symbol"`
-	LastPrice     string `json:"lastPrice"`
-	HighPrice     string `json:"highPrice"`
-	LowPrice      string `json:"lowPrice"`
-	PriceChange   string `json:"priceChangePercent"`
-	QuoteVolume   string `json:"quoteVolume"`
-}
-
-func (s *AnomalyScanner) fetchTickers() ([]ticker24h, []ticker24h, error) {
-	var (
-		futures []ticker24h
-		spot    []ticker24h
-		wg      sync.WaitGroup
-		errs    [2]error
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		futures, errs[0] = fetchJSON[[]ticker24h](s.httpClient,
-			"https://fapi.binance.com/fapi/v1/ticker/24hr")
-	}()
-	go func() {
-		defer wg.Done()
-		spot, errs[1] = fetchJSON[[]ticker24h](s.httpClient,
-			"https://api.binance.com/api/v3/ticker/24hr")
-	}()
-	wg.Wait()
-	if errs[0] != nil {
-		return nil, nil, fmt.Errorf("futures: %w", errs[0])
-	}
-	if errs[1] != nil {
-		return nil, nil, fmt.Errorf("spot: %w", errs[1])
-	}
-	return futures, spot, nil
+func (s *AnomalyScanner) fetchTickers() ([]bn.Ticker24h, []bn.Ticker24h, error) {
+	return s.binanceClient.FetchAllTickers()
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -211,7 +168,7 @@ func normalizeSymbol(raw string) string {
 	return reNumericPrefix.ReplaceAllString(raw, "")
 }
 
-func (s *AnomalyScanner) macroFilter(futures, spot []ticker24h, capN int) []candidate {
+func (s *AnomalyScanner) macroFilter(futures, spot []bn.Ticker24h, capN int) []candidate {
 	// Build spot index: symbol → quoteVolume.
 	spotMap := make(map[string]float64, len(spot))
 	for _, t := range spot {
@@ -226,7 +183,7 @@ func (s *AnomalyScanner) macroFilter(futures, spot []ticker24h, capN int) []cand
 		if strings.Contains(sym, "_") {
 			continue
 		}
-		if s.excluded[sym] {
+		if s.binanceClient.Excluded[sym] {
 			continue
 		}
 
@@ -295,15 +252,23 @@ func (s *AnomalyScanner) macroFilter(futures, spot []ticker24h, capN int) []cand
 // ──────────────────────────────────────────────────────────────────────────────
 
 type deepResult struct {
-	signal     AnomalySignal
-	oiChange   float64
+	signal      AnomalySignal
+	oiChange    float64
 	fundingRate float64
-	wickLow    float64
-	wickDet    bool
+	wickLow     float64
+	wickDet     bool
 }
 
 func (s *AnomalyScanner) deepAnalysis(cands []candidate) []AnomalySignal {
 	results := make([]deepResult, len(cands))
+
+	// Bulk-fetch funding rates once (ONE API call for ALL 719 symbols)
+	// Replaces per-symbol FetchFundingRate — eliminates ~50 API calls.
+	allFunding, err := s.binanceClient.FetchAllFundingRates()
+	if err != nil {
+		log.Printf("⚠️ [AnomalyScanner] Bulk funding fetch failed: %v (will use zero)", err)
+		allFunding = make(map[string]float64)
+	}
 
 	// Semaphore: max 10 goroutines.
 	sem := make(chan struct{}, 10)
@@ -314,7 +279,7 @@ func (s *AnomalyScanner) deepAnalysis(cands []candidate) []AnomalySignal {
 		sem <- struct{}{}
 		go func(idx int, cd candidate) {
 			defer func() { <-sem; wg.Done() }()
-			results[idx] = s.analyzeSymbol(cd, idx, len(cands))
+			results[idx] = s.analyzeSymbol(cd, idx, len(cands), allFunding)
 		}(i, c)
 	}
 	wg.Wait()
@@ -339,7 +304,7 @@ func (s *AnomalyScanner) deepAnalysis(cands []candidate) []AnomalySignal {
 	return signals
 }
 
-func (s *AnomalyScanner) analyzeSymbol(cd candidate, idx, total int) deepResult {
+func (s *AnomalyScanner) analyzeSymbol(cd candidate, idx, total int, allFunding map[string]float64) deepResult {
 	log.Printf("🔬 [%d/%d] Analyzing %s (vol_ratio=%.1f)", idx+1, total, cd.Symbol, cd.VolRatio)
 
 	r := deepResult{
@@ -350,7 +315,8 @@ func (s *AnomalyScanner) analyzeSymbol(cd candidate, idx, total int) deepResult 
 			Volume24h:     cd.Volume,
 			High24h:       cd.High,
 			Low24h:        cd.Low,
-			VolRatioScore: cd.VolRatio, // carry raw ratio; overwritten by scoring
+			VolRatioScore: cd.VolRatio, // initial value; overwritten by scoring in Step 4
+			RawVolRatio:   cd.VolRatio, // preserved for store mapping
 		},
 	}
 
@@ -360,26 +326,19 @@ func (s *AnomalyScanner) analyzeSymbol(cd candidate, idx, total int) deepResult 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		oiRate, err := s.fetchOIChange(cd.Symbol)
+		oiRate, err := s.binanceClient.FetchOIChange(cd.Symbol)
 		if err != nil {
 			log.Printf("  ⚠️ OI error for %s: %v", cd.Symbol, err)
 			return
 		}
 		r.oiChange = oiRate
 	}()
-	time.Sleep(50 * time.Millisecond)
 
-	// Funding rate.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		fr, err := s.fetchFundingRate(cd.Symbol)
-		if err != nil {
-			log.Printf("  ⚠️ Funding error for %s: %v", cd.Symbol, err)
-			return
-		}
-		r.fundingRate = fr
-	}()
+	// Funding rate — from bulk map (no per-symbol API call)
+	rawFr, exists := allFunding[cd.Symbol]
+	if exists {
+		r.fundingRate = rawFr * 100 // convert fraction to percentage
+	}
 	time.Sleep(50 * time.Millisecond)
 
 	// Wick detection.
@@ -405,53 +364,13 @@ func (s *AnomalyScanner) analyzeSymbol(cd candidate, idx, total int) deepResult 
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// Binance API Fetchers
+// Binance API — Wick Detection (kline-based, not in shared package)
 // ──────────────────────────────────────────────────────────────────────────────
-
-type oiHistEntry struct {
-	Symbol               string `json:"symbol"`
-	OpenInterest         string `json:"openInterest"`
-	SumOpenInterestValue string `json:"sumOpenInterestValue"`
-	Timestamp            int64  `json:"timestamp"`
-}
-
-func (s *AnomalyScanner) fetchOIChange(symbol string) (float64, error) {
-	url := fmt.Sprintf("https://fapi.binance.com/futures/data/openInterestHist?symbol=%s&period=1h&limit=24", symbol)
-	data, err := fetchJSON[[]oiHistEntry](s.httpClient, url)
-	if err != nil {
-		return 0, err
-	}
-	if len(data) < 2 {
-		return 0, nil
-	}
-	firstVal, _ := strconv.ParseFloat(data[0].SumOpenInterestValue, 64)
-	lastVal, _ := strconv.ParseFloat(data[len(data)-1].SumOpenInterestValue, 64)
-	if firstVal <= 0 {
-		return 0, nil
-	}
-	return (lastVal - firstVal) / firstVal * 100, nil
-}
-
-type premiumIndex struct {
-	Symbol          string `json:"symbol"`
-	LastFundingRate string `json:"lastFundingRate"`
-}
-
-func (s *AnomalyScanner) fetchFundingRate(symbol string) (float64, error) {
-	url := fmt.Sprintf("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=%s", symbol)
-	data, err := fetchJSON[premiumIndex](s.httpClient, url)
-	if err != nil {
-		return 0, err
-	}
-	fr, _ := strconv.ParseFloat(data.LastFundingRate, 64)
-	return fr * 100, // return as percentage
-		nil
-}
 
 // kline: [openTime, open, high, low, close, volume, closeTime, ...]
 func (s *AnomalyScanner) fetchWickDetection(symbol string) (wickLow float64, detected bool, err error) {
-	url := fmt.Sprintf("https://fapi.binance.com/fapi/v1/klines?symbol=%s&interval=4h&limit=42", symbol)
-	data, err := fetchJSON[[][]json.RawMessage](s.httpClient, url)
+	url := fmt.Sprintf("%s/fapi/v1/klines?symbol=%s&interval=4h&limit=42", bn.BinanceFapiURL, symbol)
+	data, err := bn.FetchJSON[[][]json.RawMessage](s.binanceClient, url)
 	if err != nil {
 		return 0, false, err
 	}
@@ -460,10 +379,10 @@ func (s *AnomalyScanner) fetchWickDetection(symbol string) (wickLow float64, det
 		if len(k) < 5 {
 			continue
 		}
-		open := jsonToFloat(k[1])
-		high := jsonToFloat(k[2])
-		low := jsonToFloat(k[3])
-		close_ := jsonToFloat(k[4])
+		open := bn.FindFloat(k[1])
+		high := bn.FindFloat(k[2])
+		low := bn.FindFloat(k[3])
+		close_ := bn.FindFloat(k[4])
 
 		if high <= 0 || low <= 0 || open <= 0 || close_ <= 0 {
 			continue
@@ -587,40 +506,6 @@ func (s *AnomalyScanner) computePhaseAndLevels(sig AnomalySignal, r deepResult) 
 // ──────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ──────────────────────────────────────────────────────────────────────────────
-
-// fetchJSON performs a GET request and unmarshals the JSON response.
-func fetchJSON[T any](client *http.Client, url string) (T, error) {
-	var zero T
-	resp, err := client.Get(url)
-	if err != nil {
-		return zero, fmt.Errorf("GET %s: %w", url, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return zero, fmt.Errorf("GET %s: HTTP %d: %s", url, resp.StatusCode, string(body))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return zero, fmt.Errorf("read body %s: %w", url, err)
-	}
-
-	var result T
-	if err := json.Unmarshal(body, &result); err != nil {
-		return zero, fmt.Errorf("unmarshal %s: %w", url, err)
-	}
-	return result, nil
-}
-
-// jsonToFloat extracts a float64 from a json.RawMessage that may be a
-// quoted string or a number.
-func jsonToFloat(raw json.RawMessage) float64 {
-	s := strings.Trim(string(raw), `"`)
-	v, _ := strconv.ParseFloat(s, 64)
-	return v
-}
 
 // envFloat reads a float64 from env with fallback.
 func envFloat(key string, def float64) float64 {

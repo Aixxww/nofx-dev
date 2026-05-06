@@ -83,3 +83,11 @@ func (as *AnomalyStore) GetSignalsForSymbol(symbol string, since time.Time) ([]*
 		Find(&signals).Error
 	return signals, err
 }
+
+// CleanOlderThan removes anomaly signals older than the specified duration.
+// Returns the number of rows deleted.
+func (as *AnomalyStore) CleanOlderThan(maxAge time.Duration) (int64, error) {
+	cutoff := time.Now().UTC().Add(-maxAge)
+	result := as.db.Where("recorded_at < ?", cutoff).Delete(&AnomalySignal{})
+	return result.RowsAffected, result.Error
+}

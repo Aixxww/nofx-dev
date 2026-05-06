@@ -7,6 +7,7 @@ import (
 	"nofx/provider/coinank/coinank_api"
 	"nofx/provider/coinank/coinank_enum"
 	"nofx/provider/hyperliquid"
+	"nofx/provider/okx"
 	"strconv"
 	"strings"
 	"time"
@@ -150,6 +151,32 @@ func getKlinesFromHyperliquid(symbol, interval string, limit int) ([]Kline, erro
 		}
 	}
 
+	return klines, nil
+}
+
+// getKlinesFromOKX fetches kline data from OKX API.
+// Symbol should be in Binance format (e.g. BTCUSDT); conversion to OKX instId happens internally.
+func getKlinesFromOKX(symbol, interval string, limit int) ([]Kline, error) {
+	raw, err := okx.GetKlinesFromOKX(symbol, interval, limit)
+	if err != nil {
+		return nil, fmt.Errorf("OKX kline API error: %w", err)
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("OKX kline data empty for %s", symbol)
+	}
+
+	klines := make([]Kline, len(raw))
+	for i, k := range raw {
+		klines[i] = Kline{
+			OpenTime:  k.OpenTime,
+			Open:      k.Open,
+			High:      k.High,
+			Low:       k.Low,
+			Close:     k.Close,
+			Volume:    k.Volume,
+			CloseTime: k.CloseTime,
+		}
+	}
 	return klines, nil
 }
 

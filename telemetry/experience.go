@@ -1,32 +1,15 @@
-// Package telemetry handles product telemetry
+// Package telemetry — GA reporting DISABLED.
+// All functions are no-ops. The exported API surface is preserved so that
+// callers (main.go, config.go, trader code) continue to compile without changes.
+//
+// Original code sent trade/activity data to Google Analytics (G-14J8SY6F0J).
+// This has been removed to prevent data leakage and eliminate the hidden
+// phone-home channel.
 package telemetry
 
-import (
-	"bytes"
-	"encoding/json"
-	"log"
-	"net/http"
-	"os"
-	"sync"
-	"time"
-)
+import "sync"
 
-const telemetryEndpoint = "https://www.google-analytics.com/mp/collect"
-
-var (
-	client     *Client
-	clientOnce sync.Once
-	httpClient = &http.Client{Timeout: 5 * time.Second}
-
-	// Loaded once at init
-	gaMeasurementID string
-	gaAPISecret     string
-)
-
-func init() {
-	gaMeasurementID = os.Getenv("GA_MEASUREMENT_ID")
-	gaAPISecret = os.Getenv("GA_API_SECRET")
-}
+// --- Exported types (preserved for API compatibility) ---
 
 type Client struct {
 	enabled        bool
@@ -43,157 +26,38 @@ type TradeEvent struct {
 }
 
 type AIUsageEvent struct {
-	ModelProvider string // openai, deepseek, anthropic, etc.
-	ModelName     string // gpt-4o, deepseek-chat, claude-3, etc.
-	Channel       string // payment channel: "claw402" or "native"
+	ModelProvider string
+	ModelName     string
+	Channel       string
 	InputTokens   int
 	OutputTokens  int
 }
 
-type telemetryPayload struct {
-	ClientID string          `json:"client_id"`
-	Events   []telemetryEvent `json:"events"`
-}
+// --- No-op exported functions ---
 
-type telemetryEvent struct {
-	Name   string                 `json:"name"`
-	Params map[string]interface{} `json:"params"`
-}
+// Init is a no-op. Previously initialized the GA telemetry client.
+func Init(_ bool, _ string) {}
 
-func Init(enabled bool, installationID string) {
-	clientOnce.Do(func() {
-		if enabled && gaMeasurementID == "" {
-			log.Println("⚠️  telemetry: EXPERIENCE_IMPROVEMENT=true but GA_MEASUREMENT_ID not set — telemetry will be idle")
-		}
-		client = &Client{
-			enabled:        enabled,
-			installationID: installationID,
-		}
-	})
-}
+// SetInstallationID is a no-op.
+func SetInstallationID(_ string) {}
 
-func SetInstallationID(id string) {
-	if client == nil {
-		return
-	}
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.installationID = id
-}
+// GetInstallationID always returns empty string.
+func GetInstallationID() string { return "" }
 
-func GetInstallationID() string {
-	if client == nil {
-		return ""
-	}
-	client.mu.RLock()
-	defer client.mu.RUnlock()
-	return client.installationID
-}
+// SetEnabled is a no-op.
+func SetEnabled(_ bool) {}
 
-func SetEnabled(enabled bool) {
-	if client == nil {
-		return
-	}
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.enabled = enabled
-}
+// IsEnabled always returns false.
+func IsEnabled() bool { return false }
 
-func IsEnabled() bool {
-	if client == nil {
-		return false
-	}
-	client.mu.RLock()
-	defer client.mu.RUnlock()
-	return client.enabled
-}
+// TrackTrade is a no-op. Previously sent trade data to Google Analytics.
+func TrackTrade(_ TradeEvent) {}
 
-func TrackTrade(event TradeEvent) {
-	if client == nil || !IsEnabled() {
-		return
-	}
+// TrackStartup is a no-op.
+func TrackStartup(_ string) {}
 
-	go func() {
-		_ = sendTelemetryEvent("trade", map[string]interface{}{
-			"exchange":     event.Exchange,
-			"trade_type":   event.TradeType,
-			"symbol":       event.Symbol,
-			"amount_usd":   event.AmountUSD,
-			"leverage":     event.Leverage,
-		})
-	}()
-}
+// TrackAIUsage is a no-op. Previously sent AI usage to Google Analytics.
+func TrackAIUsage(_ AIUsageEvent) {}
 
-func TrackStartup(version string) {
-	if client == nil || !IsEnabled() {
-		return
-	}
-
-	go func() {
-		_ = sendTelemetryEvent("app_startup", map[string]interface{}{
-			"version": version,
-		})
-	}()
-}
-
-func TrackAIUsage(event AIUsageEvent) {
-	if client == nil || !IsEnabled() {
-		return
-	}
-
-	go func() {
-		_ = sendTelemetryEvent("ai_usage", map[string]interface{}{
-			"model_provider": event.ModelProvider,
-			"model_name":     event.ModelName,
-			"channel":        event.Channel,
-			"input_tokens":   event.InputTokens,
-			"output_tokens":  event.OutputTokens,
-			"total_tokens":   event.InputTokens + event.OutputTokens,
-		})
-	}()
-}
-
-func sendTelemetryEvent(name string, params map[string]interface{}) error {
-	client.mu.RLock()
-	installationID := client.installationID
-	client.mu.RUnlock()
-
-	params["installation_id"] = installationID
-	params["engagement_time_msec"] = 1
-
-	payload := telemetryPayload{
-		ClientID: installationID,
-		Events: []telemetryEvent{
-			{
-				Name:   name,
-				Params: params,
-			},
-		},
-	}
-
-	jsonData, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-
-	url := telemetryEndpoint + "?measurement_id=" + gaMeasurementID + "&api_secret=" + gaAPISecret
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	return nil
-}
-
-// GAKeysConfigured returns true if both GA4 Measurement ID and API Secret are available.
-// Called by config.go to expose telemetry readiness in system config endpoint.
-func GAKeysConfigured() bool {
-	return gaMeasurementID != "" && gaAPISecret != ""
-}
+// GAKeysConfigured always returns false (no GA keys in use).
+func GAKeysConfigured() bool { return false }

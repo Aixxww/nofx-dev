@@ -2,10 +2,21 @@ package okx
 
 import (
 	"fmt"
-	"nofx/market"
 	"strconv"
 	"strings"
 )
+
+// OKXKline is OKX's own kline struct, decoupled from market.Kline
+// to avoid a circular import between market↔okx.
+type OKXKline struct {
+	OpenTime int64
+	High     float64
+	Low      float64
+	Open     float64
+	Close    float64
+	Volume   float64
+	CloseTime int64
+}
 
 // OKX candlestick bar is a positional array:
 // [0]=ts, [1]=open, [2]=high, [3]=low, [4]=close, [5]=vol, [6]=volCcy, [7]=volCcyQuote, [8]=confirm
@@ -13,7 +24,7 @@ import (
 // GetCandles fetches candlestick data for a given instId and bar interval.
 // bar values: 1m,3m,5m,15m,30m,1H,2H,4H,6H,12H,1D,1W,1M
 // limit: max 300
-func (c *Client) GetCandles(instID, bar string, limit int) ([]market.Kline, error) {
+func (c *Client) GetCandles(instID, bar string, limit int) ([]OKXKline, error) {
 	if limit <= 0 || limit > 300 {
 		limit = 100
 	}
@@ -24,7 +35,7 @@ func (c *Client) GetCandles(instID, bar string, limit int) ([]market.Kline, erro
 		return nil, err
 	}
 
-	klines := make([]market.Kline, 0, len(raw))
+	klines := make([]OKXKline, 0, len(raw))
 	for _, bar_ := range raw {
 		if len(bar_) < 6 {
 			continue
@@ -38,7 +49,7 @@ func (c *Client) GetCandles(instID, bar string, limit int) ([]market.Kline, erro
 
 		tsMs, _ := strconv.ParseInt(ts, 10, 64)
 
-		klines = append(klines, market.Kline{
+		klines = append(klines, OKXKline{
 			OpenTime:  tsMs,
 			Open:      parseFloat(open),
 			High:      parseFloat(high),
@@ -54,7 +65,7 @@ func (c *Client) GetCandles(instID, bar string, limit int) ([]market.Kline, erro
 
 // GetCandlesBySymbol fetches klines using a Binance-style symbol (e.g. BTCUSDT).
 // It converts the symbol to OKX instId format internally.
-func (c *Client) GetCandlesBySymbol(symbol, bar string, limit int) ([]market.Kline, error) {
+func (c *Client) GetCandlesBySymbol(symbol, bar string, limit int) ([]OKXKline, error) {
 	instID := ToInstID(symbol)
 	return c.GetCandles(instID, bar, limit)
 }
@@ -127,7 +138,7 @@ func MapIntervalToBar(interval string) string {
 // GetKlinesFromOKX fetches klines from OKX and converts to market.Kline format.
 // This is the main entry point for the market package integration.
 // Symbol should be in Binance format (XXXUSDT).
-func GetKlinesFromOKX(symbol, interval string, limit int) ([]market.Kline, error) {
+func GetKlinesFromOKX(symbol, interval string, limit int) ([]OKXKline, error) {
 	client := NewClient()
 	bar := MapIntervalToBar(interval)
 	return client.GetCandlesBySymbol(symbol, bar, limit)

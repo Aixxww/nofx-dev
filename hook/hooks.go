@@ -8,7 +8,7 @@ type HookFunc func(args ...any) any
 
 var (
 	Hooks       map[string]HookFunc = map[string]HookFunc{}
-	EnableHooks                     = true
+	EnableHooks                     = false
 )
 
 func HookExec[T any](key string, args ...any) *T {
